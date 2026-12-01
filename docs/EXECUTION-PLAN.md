@@ -1,10 +1,12 @@
 # Execution Plan — Nasdaq-100 (`US100Cash`) M15 Bot
 
 **Branch:** the active development branch (`arena/...`); never work on `main` directly
-**Reviewed:** 2026-10-30, **re-reviewed 2026-11-02 12:35 UTC, 2026-11-13, 2026-11-17, and 2026-11-18 (torn-write repair + 13:48 UTC post-recovery review)**
-**Status:** **Phase 1 verification green in this checkout (2026-11-13, re-verified 2026-11-18); Phase 2 accumulation continues (8/100 post-gate trades, 0/6 data gates).** The 2026-10-30 feed outage was root-caused on the VPS (2026-11-02 12:44 UTC): `mt5feed-nasdaq`'s MT5 handle died (`status: NO_RATES`, `last_error: copy_rates_from_pos failed: (-10004, 'No IPC connection')`, `reconnects: 291`, feed file unwritten since 2026-10-31 03:01 UTC) and the sidecar's bounded reconnect path only ran for `TICK_FROZEN`, so it kept rewriting a fresh heartbeat over a frozen feed file — while `nasdaq-engine` correctly stayed `active (running)` and refused to trade (`MT5: feed stale [CANDLE_OLD]`), and the separate `mt5quotes-nasdaq` logger kept `xm_data/` alive. The sidecar was restarted and the engine's first post-outage bar is **2026-11-02 12:45 UTC**; evidence now runs through **2026-11-04 08:15 UTC** (529 log bars, data collection 5239, 2 closed trades 1W/1L, gross ledger $213.88). **53 open-market M15 bars (2.7 days, 2026-10-30 20:45 → 2026-11-02 12:45) of forward-test evidence remain permanently lost — do not backfill**; Phase 2 sits at 2/100 post-gate trades (0/6 data gates; feed gate FAIL, worst open-market gap 810 min inside the 14-day window), and the first ~14 post-outage bars are indicator-contaminated. Ladder in this checkout (2026-11-13): `check_data.py` exit 0 (2 warnings investigated: maintenance-adjacent 21:00 UTC slots + the documented outage run), `pytest tests/` 56 passed, `smoke_test.py` scenarios A–S all PASS (Flask installed), `live_path_probe.py` 11/11, `handoff_check.py` FRESH after `--update` **at the time — see the 2026-11-17 re-review: that FRESH was a false green once the whole pipeline froze**, dashboard Readiness tab verified on `:6001` (six gates, stats, verdict, unsigned checklist). `feed_doctor.py` still reports `FILE_MISSING /opt/nasdaq` here — **expected in an isolated checkout, and not evidence about the VPS: re-run the ladder on `/opt/nasdaq` every session**, where the last evidence bar and the last GitHub push both stop at **2026-11-04 08:15 UTC** (confirm the pipeline is still moving). The reconnect fix (`should_reconnect()` on `NO_RATES`/`TERMINAL_DISCONNECTED`) and the safe autosync rollback are both present on `main` (5ff4498) with their regression tests; the controlled VPS autosync hand-deploy procedure (operator pauses cron, updates `tools/autosync.sh` by hand, verifies, resumes cron) still applies before relying on auto-deploy (operator-approved; see the Phase 1 notes below and `docs/AUTOSYNC.md`).
+**Reviewed:** 2026-10-30; re-reviewed 2026-11-02 12:35 UTC, 2026-11-13, 2026-11-17, 2026-11-18 (torn-write repair + 13:48 UTC post-recovery review), and **2026-12-01 (checkout-only readiness review)**
+**Status:** **Offline verification is green in this checkout, but Phase 1 is not complete: actual VPS feed/engine verification and investigation of the log-gap warnings remain P0. Phase 2 is forward-test only: 16/100 post-gate trades, 0/6 data gates.** The checked-in engine watermark is **2026-12-01 12:15 UTC** (2,166 M15 rows; 16 closed trades, 6W/10L, equity $165.05) and the XM candle snapshot reaches **12:30 UTC**. `handoff_check.py` reports zero lag between these local files; `tools/feed_doctor.py` in this sandbox reports `FILE_MISSING` for `/opt/nasdaq/mt5_last_candle.json`. Neither result proves current VPS service health.
 
-The checked-in snapshot is **not live telemetry**: `status.json` records FORWARD_TEST, **8 closed trades (3W/5L)** and a gross engine ledger of **$206.27** as of **2026-11-18 13:45 UTC** — see the 2026-11-18 13:48 UTC re-review note at the end of Phase 1 (2 closed trades / $213.88 as of 2026-11-04 08:15 UTC is the superseded state), i.e. frozen at the snapshot's `as_of`. A historical `feed: OK` in that file does not prove the feed is currently healthy, and a matching HANDOFF snapshot does not prove the engine is alive (before 2026-11-02 every snapshot key was derived from the engine's own frozen files, so `handoff_check.py` reported FRESH throughout the outage; it now fails closed on engine lag).
+`check_data.py` exits 0 with **3 warnings** (29 open-market gaps >45 min, 202 missing M15 slots across 34 runs, and 2 trades spanning unscheduled log gaps). `live_readiness.py --spread 0.31` reports **NOT READY, 0/6 gates** (16 trades; by-day bootstrap 33.6%; net -$39.91; worst recent open-market gap 270 min). The quote snapshot measures $0.29 median / $0.31 mean per round trip across 16 trades with fresh entry/exit quotes, so $0.25 is optimistic; use measured all-in costs when available. Do not backfill missing forward-test bars, change strategy/gates based on this small sample, or enable real-money execution.
+
+The 2026-10-30 outage and 53 permanently lost open-market M15 bars, reconnect and safe-autosync fixes, torn-write repair, and duplicate-trade-number fix are documented in the dated notes below. The sandbox is not the MT5 host: finish task 1.0 on the actual VPS using `docs/STALE-FEED-TRIAGE.md` §5, and follow the controlled autosync rollout in `docs/AUTOSYNC.md` before relying on the deploy script. A `feed: OK` in `status.json` is a timestamped snapshot, never proof of live health.
 
 Every prompt in this session should follow this plan. Work is ordered: **stabilize → evidence → soak → gates → live**. Do not skip a phase.
 
@@ -16,11 +18,11 @@ Goal: make the repo self-describing and the dashboard show a trustworthy readine
 
 | # | Task | Command / Artifact | Acceptance |
 |---|------|-------------------|------------|
-| 1.0 | **Restore the feed sidecar, then the engine** (P0, 2026-11-02) | `/opt/nasdaq`: `systemctl restart mt5feed-nasdaq`; `journalctl -u mt5feed-nasdaq -f`; `python3 tools/feed_doctor.py`; then confirm the engine resumes (`journalctl -u nasdaq-engine -f`) — runbook: `docs/STALE-FEED-TRIAGE.md` §5 | `feed_doctor.py` → OK; `mt5_warmup_candles.json` refreshed; `status.json` `last_update` within one bar of now; `forward_test_log.csv` grows every 15 min; `python3 tools/handoff_check.py` no longer reports engine lag. Do **not** backfill the ledger, and treat the first ~14 post-outage bars as indicator-contaminated |
+| 1.0 | **Verify the feed sidecar and engine on the actual VPS** (P0) | On `/opt/nasdaq`, run `python3 tools/feed_doctor.py` and `systemctl status mt5feed-nasdaq nasdaq-engine`; follow `docs/STALE-FEED-TRIAGE.md` §5. Restart only if the doctor/runbook identifies a stopped or dead sidecar; then verify fresh warm-up/feed files and engine logs. | `feed_doctor.py` → OK; `mt5_warmup_candles.json` refreshed; `status.json` `last_update` within one bar of now; `forward_test_log.csv` grows every 15 min; `python3 tools/handoff_check.py` reports no engine lag. Do **not** backfill missing forward-test bars, and treat the first ~14 post-outage bars as indicator-contaminated |
 | 1.1 | Refresh HANDOFF snapshot | `python3 tools/handoff_check.py --update` | `docs/HANDOFF.md` snapshot block matches live data (no `[ drift ]` / `[ STALE ]`, no engine lag) |
 | 1.2 | Run full verification ladder | `tools/feed_doctor.py`, `tools/check_data.py`, `tools/smoke_test.py`, `tools/live_path_probe.py` | 0 failures; all warnings investigated, including any CME maintenance-boundary gaps |
 | 1.3 | Verify **Readiness** tab | `dashboard.py` — nav tab + `/readiness` panel | Tab renders the current feed verdict, the same six data gates as `live_readiness.py`, trade stats, readiness verdict and an unsigned non-data checklist |
-| 1.4 | Commit + push | `git commit` / `git push origin arena/6cc2c0b1-nasdaq-trading-bot` | Working tree clean; work remains on the active development branch |
+| 1.4 | Commit + push | `git commit` / `git push origin <active branch>` | Working tree clean; work remains on the active development branch |
 
 **Definition of done for Phase 1:** `python3 tools/check_data.py` exits 0 with its warnings investigated, `tools/handoff_check.py` reports no problems, the offline tests and execution probe pass, the dashboard loads on `:6001` with a working Readiness tab, and `tools/feed_doctor.py` is verified on the actual MT5 host.
 
@@ -83,9 +85,9 @@ explicit "restart mt5feed-nasdaq" step instead of printing `none - feed is healt
 underneath a STALE verdict. Regression: `tests/test_mt5_feed_reconnect.py`,
 `tests/test_feed_doctor.py`.
 
-**Done (operator, on the VPS):** `mt5feed-nasdaq` was restarted after the 2026-11-02 12:44 UTC root-cause confirmation — the engine's first post-outage bar is 2026-11-02 12:45 UTC and evidence runs to 2026-11-04 08:15 UTC. **Still required every session (operator, on the VPS):** re-run `tools/feed_doctor.py` + the §6 ladder on `/opt/nasdaq`, confirm bars are still arriving (both the last log bar and the last GitHub push stop at 2026-11-04 08:15 UTC in this checkout), and investigate the post-resume 90-minute gap (11-02 21:45→23:15) — `docs/STALE-FEED-TRIAGE.md` §5.
+**Done at that 2026-11-02 review (operator, on the VPS):** `mt5feed-nasdaq` was restarted after the 12:44 UTC root-cause confirmation; the engine's first post-outage bar was 12:45 UTC and evidence then ran to 2026-11-04 08:15 UTC. **Still required every session (operator, on the VPS):** re-run `tools/feed_doctor.py` + the §6 ladder on `/opt/nasdaq` and confirm fresh bars/logs, current systemd state and autosync heartbeat. The checked-in snapshot now reaches 2026-12-01, but cannot prove VPS liveness; investigate the post-resume 90-minute gap (11-02 21:45→23:15) and other open-market gaps against server logs — `docs/STALE-FEED-TRIAGE.md` §5.
 
-**Do not:** backfill `forward_test_log.csv` from `xm_data/` to "recover" the 53 bars (that would fabricate forward-test evidence and silently rewrite the record), or count the XM backfill toward the 100-trade gate. The bars are gone; Phase 2 continues from the 2 post-gate trades already on the ledger.
+**Do not:** backfill `forward_test_log.csv` from `xm_data/` to "recover" the 53 bars (that would fabricate forward-test evidence and silently rewrite the record), or count the XM backfill toward the 100-trade gate. The 53 bars are permanently lost; the original 2026-11-02 review had 2 post-gate trades, and the current 2026-12-01 snapshot has 16.
 
 ### Re-review notes — 2026-11-17 (readiness re-verification; false-FRESH fixed)
 
@@ -240,11 +242,30 @@ VPS / `NOT READY — FEED` in an isolated checkout).
      integration, `tests/test_readiness.py` `/readiness` temp-file autosync age tests, and
      `tests/test_feed_doctor.py` churn advisory suite.
 
-**What did NOT change:** no readiness gate was loosened and no live data was edited. Phase 2
-continues accumulating from **8/100 post-gate trades (0/6 data gates)**. Operator follow-ups on
-`/opt/nasdaq`: watch the next autosync run deploy and restart `nasdaq-engine` +
-`nasdaq-dashboard`, inspect `mt5feed-nasdaq` 24 h reconnect logs, and consider `NOTIFY=alerts`
-in `/opt/nasdaq/.env`.
+**At that review (2026-11-18):** no readiness gate was loosened and no live data was edited. Phase 2 continued from 8/100 post-gate trades (0/6 data gates). The VPS follow-ups then were to watch autosync, restart the dashboard after deployment if needed, inspect 24-hour sidecar reconnect logs, and consider `NOTIFY=alerts`.
+
+### Re-review notes — 2026-12-01 (checkout-only review; no VPS access)
+
+The checked-in evidence advanced since the 2026-11-18 note. I refreshed the HANDOFF snapshot; the following commands were run against this checkout. This does **not** verify `/opt/nasdaq` or current systemd/MT5 state.
+
+| Check | Result | Reading |
+|---|---|---|
+| `repair_log.py --check` | CLEAN; 0 NUL bytes, trailing newline present | No repair was needed. |
+| `check_data.py` | 0 failures, 3 warnings | 29 open-market gaps >45 min; 202 missing open-market M15 slots in 34 runs; 2 trades spanned unscheduled log gaps. Investigate on VPS; do not edit/backfill the ledger. |
+| `handoff_check.py` | FRESH after `--update` | Snapshot now matches 2026-12-01 12:15 engine data; XM candles reach 12:30, with 0 local engine-lag bars. This is repository evidence only. |
+| `.venv/bin/python -m unittest discover -s tests -v` | 103 passed, 0 skipped (Flask installed in ignored `.venv`) | Dashboard/readiness route regressions included. |
+| `tools/smoke_test.py` | Scenarios A–S PASS | Offline/temp-directory coverage, not a broker session. |
+| `tools/live_path_probe.py` | 11/11 PASS | Fake MT5 only; not an XM demo soak. |
+| `live_readiness.py --spread 0.31` | 16/100 trades; 0/6 gates; net -$39.91; day-block probability 33.6%; recent gap 270 min | **NOT READY.** Use a refreshed measured cost; 16 trades are statistically inadequate. |
+| `xm_quote_report.py` | 100% matched M15 parity; contract arithmetic passes; 16 quote-matched round trips: median $0.29, mean $0.31, p90 $0.37 | The report's $0.25 default understates this sample; commission/swap and full session coverage still need verification. |
+| `backtest.py ... --spread 0.31` | 168 takeable; day-block probability 81% (<90%); cost cover 3.92x; top 5 trades 101% of net; second-half net -$0.14 | Historical-only; not a go-live substitute. |
+| `feed_doctor.py` | `FILE_MISSING` for feed/heartbeat/warm-up files under `/opt/nasdaq` in this sandbox; checked-in quote witness reaches 12:29:30 and candle close 12:30 | Expected for an isolated checkout; not a verdict on the VPS. The actual host check remains P0. |
+
+**Recommended next actions:**
+
+1. On the actual VPS, run task 1.0 and the §6 ladder; check `mt5feed-nasdaq`, `nasdaq-engine`, autosync heartbeat/cron, warm-up files and fresh bar progression. Restart only if the live doctor/runbook identifies a dead or stopped sidecar.
+2. Compare the 202 missing open-market slots (especially the recent 270/255-minute runs) with server journals and XM candles. Preserve the forward ledger; never backfill missing engine evidence.
+3. Continue `FORWARD_TEST` only, recalculate with measured all-in round-trip cost, and accumulate evidence. Do not promote post-hoc slices from 16 trades into new gates/parameters. Keep `MT5_EXEC_ALLOW_REAL=0`; no broker demo round-trip or HALT-flatten test was performed here.
 
 ---
 
@@ -252,15 +273,15 @@ in `/opt/nasdaq/.env`.
 
 Goal: grow the post-gate evidence base so `tools/live_readiness.py` can pass its data gates.
 
-**Evidence timeline:** the engine wrote nothing between 2026-10-30 20:45 and 2026-11-02 12:45 UTC (53 open-market bars lost), then accumulated through **2026-11-04 08:15 UTC** (2 post-gate trades, 1W/1L). No evidence has appeared in this checkout since that timestamp, so before measuring anything, confirm on the VPS that the feed and engine are still moving (task 1.0/§6 ladder). 2 post-gate trades are statistically meaningless — the 100-trade target starts from 2, not from a backfill.
+**Evidence timeline:** the 2026-10-30 → 2026-11-02 outage permanently lost 53 open-market M15 bars; do not backfill them. The current checked-in forward log reaches **2026-12-01 12:15 UTC** (2,166 bars, 16 closed post-gate trades) and `xm_data/candles_m15.csv` reaches **12:30 UTC**. This is a repository snapshot, not live telemetry: task 1.0 must still be verified on `/opt/nasdaq`. At this snapshot, `live_readiness.py --spread 0.31` reports **0/6 gates**, net **-$39.91**, and a worst recent open-market gap of **270 min**; the 100-trade target starts from 16, not from a backfill. `check_data.py` reports 202 missing open-market slots in 34 runs and 29 gaps over 45 minutes; compare the gaps against VPS journals/XM feed without editing the forward ledger.
 
 | # | Task | Command / Artifact | Acceptance |
 |---|------|-------------------|------------|
 | 2.1 | Keep `mt5feed-nasdaq` + `nasdaq-engine` healthy | `docs/NASDAQ-OPS.md` §3 verification ladder | `feed_doctor.py` → OK; no `STALE_FEED` outside market-quiet windows |
 | 2.2 | Accumulate ≥ 100 post-gate closed trades | `trades.csv` (entries >= `GATES_DEPLOY`, 2026-10-24) | `live_readiness.py` reports n ≥ 100 post-gate trades |
-| 2.3 | Run statistical edge report | `python3 tools/live_readiness.py --spread 0.25` | Gate 1 (sample) + Gate 2 (edge P ≥ 90%) moving toward PASS |
-| 2.4 | Run historical backtest for context | `python3 tools/backtest.py xm_data/candles_m15.csv --spread 0.25` | 6-month XM M15 backtest completes; used as prior, not as go/no-go |
-| 2.5 | Review losers & pressure | `tools/analyze_losers.py`, `tools/pressure_report.py` | No systematic failure mode hidden in the 1% tail |
+| 2.3 | Run statistical edge report | `python3 tools/xm_quote_report.py`; `python3 tools/live_readiness.py --spread 0.31` (current snapshot mean; refresh the quote report first) | Gate 1 (sample) + Gate 2 (edge P ≥ 90%) moving toward PASS |
+| 2.4 | Run historical backtest for context | `python3 tools/backtest.py xm_data/candles_m15.csv --spread 0.31` (current snapshot mean; refresh the quote report first) | XM M15 backtest completes; historical context only, not a forward-test substitute |
+| 2.5 | Review losers & pressure | `tools/analyze_losers.py --spread 0.31`, `NASDAQ_DATA_DIR="$PWD" python3 tools/pressure_report.py` | No systematic failure mode; treat all 16-trade slices as descriptive, not a basis for parameter changes |
 
 **Definition of done for Phase 2:** `live_readiness.py --spread 0.25` data gates trending to 6/6 PASS; no unexplained losing cluster.
 
@@ -274,7 +295,7 @@ Goal: prove the LIVE order path end-to-end without risking real money.
 |---|------|-------------------|------------|
 | 3.1 | Stage A: arm executor on demo | `docs/START-LEVER1.md` — `MT5_EXEC_ENABLED=1`, `MT5_EXEC_ALLOW_REAL=0`, `TRADING_MODE=LIVE`, XM demo | `tools/live_path_probe.py` 11/11 clean against demo |
 | 3.2 | Stage B: 5–10 live demo round-trips | Same demo window | Demo fills match `trades.csv`/`status.json` signal flow; SL/TP reconciliation by `position_id` works |
-| 3.3 | Stage C: parity review | Compare simulator vs demo fills (slippage, fill latency) | Parity within assumed spread ($0.25/trade) |
+| 3.3 | Stage C: parity review | Compare simulator vs demo fills (slippage, fill latency) | Parity within the measured round-trip cost and observed demo fill/latency distribution |
 | 3.4 | Test kill switches | `touch /opt/nasdaq/HALT` → emergency flatten | Position flattens, new intents refused, `HALT` removal only after confirmed close |
 
 **Definition of done for Phase 3:** Zero orphaned positions, zero duplicate orders, verified position-id reconciliation, tested HALT flatten.
