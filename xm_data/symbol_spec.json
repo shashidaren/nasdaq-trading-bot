@@ -14,7 +14,7 @@
     "trade_expert": true,
     "trade_mode": 2
   },
-  "captured_utc": "2026-12-05 14:29:26",
+  "captured_utc": "2026-12-05 20:29:31",
   "decoded": {
     "account_kind": "REAL",
     "calc_mode": "CFD_LEVERAGE",
@@ -42,7 +42,7 @@
     "swap_triple_day": "FRI",
     "symbol_trade_mode": "FULL"
   },
-  "hash": "485f02a94f3c",
+  "hash": "e0ca66250b55",
   "label": "XM US100Cash",
   "probes": {
     "calc_margin_usd_0.10lot": 2.69,
@@ -73,12 +73,12 @@
     "spread_float": true,
     "start_time": 0,
     "swap_friday": null,
-    "swap_long": -4.78,
+    "swap_long": -4.87,
     "swap_mode": 3,
     "swap_monday": null,
     "swap_rollover3days": 5,
     "swap_saturday": null,
-    "swap_short": 0.7,
+    "swap_short": 0.65,
     "swap_sunday": null,
     "swap_thursday": null,
     "swap_tuesday": null,
