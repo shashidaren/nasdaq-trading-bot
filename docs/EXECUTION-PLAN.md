@@ -1,10 +1,10 @@
 # Execution Plan — Nasdaq-100 (`US100Cash`) M15 Bot
 
 **Branch:** the active development branch (`arena/...`); never work on `main` directly
-**Reviewed:** 2026-10-30; re-reviewed 2026-11-02 12:35 UTC, 2026-11-13, 2026-11-17, 2026-11-18 (torn-write repair + 13:48 UTC post-recovery review), and **2026-12-01 (checkout-only readiness review)**
-**Status:** **Offline verification is green in this checkout, but Phase 1 is not complete: actual VPS feed/engine verification and investigation of the log-gap warnings remain P0. Phase 2 is forward-test only: 16/100 post-gate trades, 0/6 data gates.** The checked-in engine watermark is **2026-12-01 12:15 UTC** (2,166 M15 rows; 16 closed trades, 6W/10L, equity $165.05) and the XM candle snapshot reaches **12:30 UTC**. `handoff_check.py` reports zero lag between these local files; `tools/feed_doctor.py` in this sandbox reports `FILE_MISSING` for `/opt/nasdaq/mt5_last_candle.json`. Neither result proves current VPS service health.
+**Reviewed:** 2026-10-30; re-reviewed 2026-11-02 12:35 UTC, 2026-11-13, 2026-11-17, 2026-11-18 (torn-write repair + 13:48 UTC post-recovery review), 2026-12-01, and **2026-12-09 (checkout-only readiness refresh)**
+**Status:** **Offline verification is green in this checkout, but Phase 1 is not complete: actual VPS feed/engine verification and investigation of the log-gap warnings remain P0. Phase 2 is forward-test only: 22/100 post-gate trades, 0/6 data gates.** The checked-in engine watermark is **2026-12-09 18:00 UTC** (2,669 M15 rows; 22 closed trades, 8W/14L, equity $194.27) and the XM candle snapshot reaches **18:15 UTC**. `handoff_check.py` reports zero lag between these local files; `tools/feed_doctor.py` in this sandbox reports `FILE_MISSING` for the local feed/heartbeat/warm-up files. Neither result proves current VPS service health.
 
-`check_data.py` exits 0 with **3 warnings** (29 open-market gaps >45 min, 202 missing M15 slots across 34 runs, and 2 trades spanning unscheduled log gaps). `live_readiness.py --spread 0.31` reports **NOT READY, 0/6 gates** (16 trades; by-day bootstrap 33.6%; net -$39.91; worst recent open-market gap 270 min). The quote snapshot measures $0.29 median / $0.31 mean per round trip across 16 trades with fresh entry/exit quotes, so $0.25 is optimistic; use measured all-in costs when available. Do not backfill missing forward-test bars, change strategy/gates based on this small sample, or enable real-money execution.
+`check_data.py` exits 0 with **3 warnings** (35 gaps >45 min, 273 missing M15 slots across 42 runs, and 3 trades spanning unscheduled log gaps). `live_readiness.py --spread 0.30` reports **NOT READY, 0/6 gates** (22 trades; by-day bootstrap 45.0%; net -$12.33; worst recent open-market gap 660 min). The quote snapshot measures $0.29 median / $0.30 mean per round trip across 22 trades with fresh entry/exit quotes (net -$12.37 using each trade's measured cost), so $0.25 is optimistic; use measured all-in costs when available. Do not backfill missing forward-test bars, change strategy/gates based on this small sample, or enable real-money execution.
 
 The 2026-10-30 outage and 53 permanently lost open-market M15 bars, reconnect and safe-autosync fixes, torn-write repair, and duplicate-trade-number fix are documented in the dated notes below. The sandbox is not the MT5 host: finish task 1.0 on the actual VPS using `docs/STALE-FEED-TRIAGE.md` §5, and follow the controlled autosync rollout in `docs/AUTOSYNC.md` before relying on the deploy script. A `feed: OK` in `status.json` is a timestamped snapshot, never proof of live health.
 
@@ -267,23 +267,49 @@ The checked-in evidence advanced since the 2026-11-18 note. I refreshed the HAND
 2. Compare the 202 missing open-market slots (especially the recent 270/255-minute runs) with server journals and XM candles. Preserve the forward ledger; never backfill missing engine evidence.
 3. Continue `FORWARD_TEST` only, recalculate with measured all-in round-trip cost, and accumulate evidence. Do not promote post-hoc slices from 16 trades into new gates/parameters. Keep `MT5_EXEC_ALLOW_REAL=0`; no broker demo round-trip or HALT-flatten test was performed here.
 
+### Re-review notes — 2026-12-09 (checkout-only readiness refresh)
+
+The checked-in evidence advanced from 16 to **22 closed post-gate trades**. I refreshed the HANDOFF snapshot and re-ran the ladder against this checkout. This does **not** verify `/opt/nasdaq`, systemd/MT5 state, autosync cron/heartbeat, or a broker demo.
+
+| Check | Result | Reading |
+|---|---|---|
+| `repair_log.py --check` | CLEAN; 0 NUL bytes, trailing newline present | No repair was needed. |
+| `check_data.py` | 0 failures, 3 warnings | 35 gaps >45 min; 273 missing open-market M15 slots in 42 runs; 3 trades spanned unscheduled gaps. Preserve the ledger and investigate on the VPS. |
+| `handoff_check.py --update` / check | FRESH after refresh | Snapshot is 2026-12-09 18:00 UTC; 2,669 bars; XM candle close 18:15; zero local engine-lag bars. Repository evidence only. |
+| `.venv/bin/python -m unittest discover -s tests -v` | 103 passed, 0 skipped | Flask 3.1.3 installed in the ignored `.venv`; dashboard/readiness regressions included. |
+| `tools/smoke_test.py` | Scenarios A–S PASS | Offline/temp-directory coverage, not a broker session. |
+| `tools/live_path_probe.py` | 11/11 PASS | Fake MT5 only; not an XM demo soak. |
+| Dashboard Flask test client | `/`, `/readiness`, `/healthz` all HTTP 200 | Current checkout renders 0/6 data gates and fails closed on the missing local feed file. This is not the VPS service on `:6001`. |
+| `live_readiness.py --spread 0.30` | 22/100 trades; 0/6 gates; net -$12.33; net/trade -$0.56; day-block probability 45.0%; worst recent gap 660 min | **NOT READY.** All six gates fail; 22 trades remain statistically inadequate. |
+| `xm_quote_report.py` | 22 quote-matched trades: mean $0.30, median $0.29, p90 $0.36, max $0.39; measured-cost net -$12.37 | Contract arithmetic passes. M15 parity reports 2,668/2,669 in-range log bars matched (99.96%, displayed as 100.0%); the unmatched log bar is 2026-11-07 02:45 UTC. |
+| `backtest.py ... --spread 0.30` | 176 takeable; day-block probability 86% (<90%); cost cover 4.90x; net +$205.87; top 5 trades 89% of net; second-half net +$43.65 | Historical-only; the edge gate still fails and this is not a go-live substitute. |
+| `feed_doctor.py --data-dir "$PWD"` | `BROKEN - FILE_MISSING`; quote witness current | Expected in this isolated checkout: the feed/heartbeat/warm-up files are not checked in. It is not a verdict on the VPS. |
+
+**Gap cross-check against the local XM candle snapshot:** of the 273 missing open-market forward-log slots, **242 are present in `xm_data/candles_m15.csv`** and **31 are absent from both** (the 2026-11-26 and 2026-11-27 runs). One forward-log bar, **2026-11-07 02:45 UTC**, has no matching XM candle. This local comparison does not establish root cause; server journals and service history are still required. Do not backfill any of these slots into `forward_test_log.csv`.
+
+**Recommended next actions:**
+
+1. On the actual VPS, run task 1.0 and the §6 ladder; check `mt5feed-nasdaq`, `nasdaq-engine`, autosync heartbeat/cron, warm-up files and fresh bar progression. Restart only if the live doctor/runbook identifies a dead or stopped sidecar.
+2. Investigate the 273 missing open-market slots, especially the recent 660/330-minute runs and the 31 slots absent from both local logs, against VPS journals and XM collection history. Review the unmatched 2026-11-07 02:45 forward bar without rewriting it.
+3. Continue `FORWARD_TEST` only, recalculate with measured all-in round-trip cost, and accumulate evidence. Do not promote post-hoc slices from 22 trades into new gates/parameters. Keep `MT5_EXEC_ALLOW_REAL=0`; no broker demo round-trip or HALT-flatten test was performed here.
+
 ---
 
 ## Phase 2 — Statistical Evidence (forward-test accumulation)
 
 Goal: grow the post-gate evidence base so `tools/live_readiness.py` can pass its data gates.
 
-**Evidence timeline:** the 2026-10-30 → 2026-11-02 outage permanently lost 53 open-market M15 bars; do not backfill them. The current checked-in forward log reaches **2026-12-01 12:15 UTC** (2,166 bars, 16 closed post-gate trades) and `xm_data/candles_m15.csv` reaches **12:30 UTC**. This is a repository snapshot, not live telemetry: task 1.0 must still be verified on `/opt/nasdaq`. At this snapshot, `live_readiness.py --spread 0.31` reports **0/6 gates**, net **-$39.91**, and a worst recent open-market gap of **270 min**; the 100-trade target starts from 16, not from a backfill. `check_data.py` reports 202 missing open-market slots in 34 runs and 29 gaps over 45 minutes; compare the gaps against VPS journals/XM feed without editing the forward ledger.
+**Evidence timeline:** the 2026-10-30 → 2026-11-02 outage permanently lost 53 open-market M15 bars; do not backfill them. The current checked-in forward log reaches **2026-12-09 18:00 UTC** (2,669 bars, 22 closed post-gate trades) and `xm_data/candles_m15.csv` reaches **18:15 UTC**. This is a repository snapshot, not live telemetry: task 1.0 must still be verified on `/opt/nasdaq`. At this snapshot, `live_readiness.py --spread 0.30` reports **0/6 gates**, net **-$12.33**, and a worst recent open-market gap of **660 min**; the 100-trade target starts from 22, not from a backfill. `check_data.py` reports 273 missing open-market slots in 42 runs and 35 gaps over 45 minutes; compare the gaps against VPS journals/XM feed without editing the forward ledger.
 
 | # | Task | Command / Artifact | Acceptance |
 |---|------|-------------------|------------|
 | 2.1 | Keep `mt5feed-nasdaq` + `nasdaq-engine` healthy | `docs/NASDAQ-OPS.md` §3 verification ladder | `feed_doctor.py` → OK; no `STALE_FEED` outside market-quiet windows |
 | 2.2 | Accumulate ≥ 100 post-gate closed trades | `trades.csv` (entries >= `GATES_DEPLOY`, 2026-10-24) | `live_readiness.py` reports n ≥ 100 post-gate trades |
-| 2.3 | Run statistical edge report | `python3 tools/xm_quote_report.py`; `python3 tools/live_readiness.py --spread 0.31` (current snapshot mean; refresh the quote report first) | Gate 1 (sample) + Gate 2 (edge P ≥ 90%) moving toward PASS |
-| 2.4 | Run historical backtest for context | `python3 tools/backtest.py xm_data/candles_m15.csv --spread 0.31` (current snapshot mean; refresh the quote report first) | XM M15 backtest completes; historical context only, not a forward-test substitute |
-| 2.5 | Review losers & pressure | `tools/analyze_losers.py --spread 0.31`, `NASDAQ_DATA_DIR="$PWD" python3 tools/pressure_report.py` | No systematic failure mode; treat all 16-trade slices as descriptive, not a basis for parameter changes |
+| 2.3 | Run statistical edge report | `python3 tools/xm_quote_report.py`; `python3 tools/live_readiness.py --spread 0.30` (current snapshot mean; refresh the quote report first) | Gate 1 (sample) + Gate 2 (edge P ≥ 90%) moving toward PASS |
+| 2.4 | Run historical backtest for context | `python3 tools/backtest.py xm_data/candles_m15.csv --spread 0.30` (current snapshot mean; refresh the quote report first) | XM M15 backtest completes; historical context only, not a forward-test substitute |
+| 2.5 | Review losers & pressure | `tools/analyze_losers.py --spread 0.30`, `NASDAQ_DATA_DIR="$PWD" python3 tools/pressure_report.py` | No systematic failure mode; treat all 22-trade slices as descriptive, not a basis for parameter changes |
 
-**Definition of done for Phase 2:** `live_readiness.py --spread 0.25` data gates trending to 6/6 PASS; no unexplained losing cluster.
+**Definition of done for Phase 2:** `live_readiness.py --spread 0.30` data gates trending to 6/6 PASS; no unexplained losing cluster.
 
 ---
 

@@ -52,9 +52,11 @@ python3 tools/repair_log.py --check   # torn/NUL-padded evidence rows (exit 1 = 
 python3 tools/check_data.py
 python3 tools/handoff_check.py    # also reports "engine lag" when xm_data runs ahead of the engine
 
-# 5. XM US100Cash quote/spread/cost/parity report & 12,000-bar M15 historical backtest
+# 5. XM US100Cash quote/spread/cost/parity report, historical backtest & readiness
 python3 tools/xm_quote_report.py
-python3 tools/backtest.py xm_data/candles_m15.csv --spread 0.25
+# Refresh the quote report first; 0.30 is the 2026-12-09 measured mean round trip.
+python3 tools/backtest.py xm_data/candles_m15.csv --spread 0.30
+python3 tools/live_readiness.py --spread 0.30
 
 # 6. Readiness regression suite (install Flask to run the dashboard-specific tests)
 python3 -m unittest discover -s tests -v
