@@ -14,7 +14,7 @@
     "trade_expert": true,
     "trade_mode": 2
   },
-  "captured_utc": "2026-12-18 16:22:36",
+  "captured_utc": "2026-12-18 22:22:41",
   "decoded": {
     "account_kind": "REAL",
     "calc_mode": "CFD_LEVERAGE",
@@ -45,9 +45,9 @@
   "hash": "ee0f29b18cee",
   "label": "XM US100Cash",
   "probes": {
-    "calc_margin_usd_0.10lot": 2.76,
+    "calc_margin_usd_0.10lot": 2.7800000000000002,
     "calc_profit_usd_0.10lot_plus_100pts": 10.0,
-    "price_used": 27647.61
+    "price_used": 27832.13
   },
   "schema": 1,
   "spread_points_now": 290,
